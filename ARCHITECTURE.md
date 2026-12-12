@@ -1,0 +1,83 @@
+# rust-analyzer-zh · 中文诊断（架构与契约）
+
+本文件是**唯一契约来源**。三个子代理各自只读本文件 + 自己目录，不得修改本文件。
+
+## 1. 目标与范围（已与用户确认，不再讨论）
+
+- 范围：`publishDiagnostics.message`（诊断）+ `textDocument/codeAction` 的 `title`（assist/quickfix 标签）+ `window/showMessage`。
+- **不做**：悬停/补全里的文档（来自 rustdoc/std，属另一工程）、源码注释、标识符、类型名一律**原样保留**。
+- 路线：**LSP 代理层**，不改 rust-analyzer 本体。
+- 时机：**预先全部译好成词典**，运行时零推理、零网络、零依赖。
+- 目标平台：MVP 只保证 `linux-x64`。
+- 设置项说明 / 命令名的中文（官方扩展 `package.json`）**不在本 MVP 的 VSIX 内**——VS Code 不允许跨扩展覆盖，另由 `tools/` 里的可选 patch 脚本处理。
+
+## 2. 目录与归属（互不越界）
+
+```
+proxy/      # A 代理：Rust，产出单文件二进制 ra-zh-proxy
+catalog/    # C 词条：zh-CN.json + 校验脚本
+extension/  # B 扩展：TypeScript + vsce 打包
+tools/      # 可选：设置项中文 patch 脚本（由 B 负责）
+ARCHITECTURE.md  # 仅总控修改
+```
+
+## 3. 词条契约 `catalog/zh-CN.json`
+
+```json
+{
+  "version": 1,
+  "diagnostic": [
+    { "id": "type-mismatch", "pattern": "^expected `(?<a>[^`]+)`, found `(?<b>[^`]+)`$",
+      "zh": "类型不匹配：期望 `${a}`，实际是 `${b}`", "note": "E0308" }
+  ],
+  "codeAction": [
+    { "id": "replace-with", "pattern": "^Replace `(?<a>[^`]+)` with `(?<b>[^`]+)`$",
+      "zh": "用 `${b}` 替换 `${a}`" }
+  ]
+}
+```
+
+规则语义（**Rust `regex` crate 支持 = 上限**）：
+
+1. 模式必须**整串锚定**（`^...$`），对 `message` 原始字符串（未 trim、未换行拆分）匹配。
+2. **禁止** lookahead / lookbehind / 反向引用；允许 `(?<name>...)` 命名捕获与字符类。
+3. 数组顺序即优先级，**首个命中生效**。
+4. `zh` 里 `${name}` 按同名捕获组原文替换；其它字符原样输出。
+5. `zh` 必须含至少一个 CJK 字符；必须不丢失任何"像代码"的片段——反引号包裹的捕获组在 `zh` 中必须以反引号包裹出现。
+6. `id` 全局唯一（跨两个数组）。
+7. 无法命中任何规则的消息：**原样透传**，并（若配置了）追加到 `RA_ZH_UNKNOWN_LOG`。
+
+## 4. 代理契约 `proxy/`
+
+- 二进制名 `ra-zh-proxy`，无参数，`stdin/stdout` 走 LSP，`stderr` 透传子进程。
+- 环境变量：
+  - `RA_ZH_SERVER`（必填）真实 rust-analyzer 绝对路径
+  - `RA_ZH_CATALOG`（可选）默认依次找 `<exe_dir>/catalog/zh-CN.json`、`<exe_dir>/../catalog/zh-CN.json`
+  - `RA_ZH_UNKNOWN_LOG`（可选）JSONL 追加，按消息哈希去重
+  - `RA_ZH_DISABLE=1`（可选）纯透传
+- 仅当内容真的被改写时才重新序列化该报文；**未命中的报文必须字节不变**（header 与 body 原样转发）。
+- 改写点：`publishDiagnostics` 的 `params.diagnostics[].message`、`codeAction` 响应 `result[].title`、`window/showMessage` 的 `params.message`。
+- `id` 关联、`$/progress`、服务端发起的请求一律语义不变。
+- 必须有 `cargo test`：分帧往返、多报文粘包、少报文半包、诊断改写、codeAction 改写、未知报文透传字节一致。
+
+## 5. 扩展契约 `extension/`
+
+- 扩展 id `rust-analyzer-zh`，`main: dist/extension.js`（esbuild 打包），不引第三方运行时依赖。
+- 定位真实 server 顺序：设置 `rust-analyzerZh.serverPath` → 现有 `rust-analyzer.server.path`（若不是自己）→ 已安装 `rust-lang.rust-analyzer` 的 `server/rust-analyzer`。
+- 命令：`rustAnalyzerZh.enable` / `.restore` / `.showUnknown` / `.openCatalog`；状态栏 `Rust 中文`。
+- `enable`：把原有 `rust-analyzer.server.path`、`rust-analyzer.server.extraEnv` 备份进 `context.globalState`，然后**只在 workspace 作用域**写入代理路径与 `extraEnv`；`restore` 精确还原（原本不存在的键要删除）。不改全局设置，不改官方扩展目录文件。
+- 打包：`npm run package` → `esbuild` + `vsce package --target linux-x64`，产物内含 `bin/ra-zh-proxy` 与 `catalog/zh-CN.json`。
+
+## 6. 验收（总控执行）
+
+真实 Rust 项目里制造 `E0308` 等错误 → Problems 面板与行内提示显示中文；非诊断报文逐字节不变；VSIX 产出且可装。
+
+## 7. 修订记录（总控裁决，2026-12-12）
+
+1. `RA_ZH_SERVER` 是**纯可执行路径**，不接受命令行参数（`Command::new(path)` 语义）。
+2. `RA_ZH_CATALOG` 被显式指定但不可读时：**不回退**默认查找，警告一次并纯透传。
+3. `window/showMessage` 复用 `diagnostic` 数组匹配，且其未命中**不写入** `RA_ZH_UNKNOWN_LOG`（避免 "Loading proc-macro server" 之类灌日志）。
+4. 被改写报文只重写 `Content-Length` 的数字，其余 header 原样保留。
+5. §3.1 的"整串锚定"由代理**运行时强制**（`caps.get(0)` 必须覆盖整串），即使词条漏写锚点也不会部分替换。
+6. 扩展必须有 `onLanguage:rust` 激活事件，否则状态栏与命令在打开 Rust 项目时不存在。
+7. **覆盖率以 RA 自身语料为准**：`crates/ide-diagnostics/**` 的 404 条诊断注释（去重 234 条）是基准语料，词条覆盖率不得低于 70%，且高频项优先。

@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "ra-zh-proxy"
+version = "0.1.0"
+edition = "2021"
+description = "LSP proxy that localizes rust-analyzer diagnostics and code action titles to Chinese"
+
+[dependencies]
+regex = "=1.13.2"
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+serde_json = "=1.0.154"

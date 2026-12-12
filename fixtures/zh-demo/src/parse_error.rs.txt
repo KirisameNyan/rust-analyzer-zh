@@ -1,0 +1,4 @@
+// 故意保留的语法错误样本：不参与编译，仅供编辑器/代理验收时手动打开查看。
+fn missing_semicolon() {
+    let _a = 1 // expected `;`
+}

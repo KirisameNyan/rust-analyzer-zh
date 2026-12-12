@@ -1,0 +1,70 @@
+{
+  "name": "rust-analyzer-zh",
+  "displayName": "Rust 中文诊断",
+  "description": "把官方 rust-analyzer 的诊断、assist 与通知改写为中文——通过 LSP 代理二进制实现，可一键启用与还原。",
+  "version": "0.1.0",
+  "publisher": "rust-analyzer-zh",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "dist/extension.js",
+  "activationEvents": [
+    "onLanguage:rust"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "rustAnalyzerZh.enable",
+        "title": "启用：把诊断改写成中文",
+        "category": "Rust 中文"
+      },
+      {
+        "command": "rustAnalyzerZh.restore",
+        "title": "还原：恢复官方 rust-analyzer 设置",
+        "category": "Rust 中文"
+      },
+      {
+        "command": "rustAnalyzerZh.showUnknown",
+        "title": "查看未命中的消息日志",
+        "category": "Rust 中文"
+      },
+      {
+        "command": "rustAnalyzerZh.openCatalog",
+        "title": "打开中文词典（zh-CN.json）",
+        "category": "Rust 中文"
+      }
+    ],
+    "configuration": {
+      "title": "Rust 中文",
+      "properties": {
+        "rustAnalyzerZh.serverPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "真实 rust-analyzer 可执行文件的绝对路径。留空时按以下顺序自动定位：已生效的 `rust-analyzer.server.path`（若它不是本扩展的代理）→ 已安装的 `rust-lang.rust-analyzer` 扩展自带的 `server/rust-analyzer`。"
+        },
+        "rustAnalyzerZh.catalogPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "中文词典 `zh-CN.json` 的绝对路径。留空时使用本扩展内置的 `catalog/zh-CN.json`。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "package": "node build.mjs package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.3"
+  }
+}

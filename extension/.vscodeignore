@@ -1,0 +1,9 @@
+src/**
+node_modules/**
+build.mjs
+tsconfig.json
+package-lock.json
+package.nls.json
+*.vsix
+out/**
+**/*.map
