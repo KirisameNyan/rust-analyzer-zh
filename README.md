@@ -60,6 +60,22 @@ VS Code ──LSP──> ra-zh-proxy ──LSP──> 真正的 rust-analyzer
 - 过短或含未闭合反引号的文案（如 `not covered`）按保守原则不译，宁可保留英文也不误改你的代码片段。
 - 设置项说明与命令名的中文需另跑 `node tools/patch-settings.mjs`（会写官方扩展目录，带备份与 `--restore`）。
 
+## 故障排查
+
+**启动时提示 `Failed to execute .../ra-zh-proxy --version`**
+
+官方 rust-analyzer 扩展在启动前会执行 `<server.path> --version` 并要求退出码为 0，用它显示服务器版本。如果你看到这条错误，说明代理没能把该调用转给真实 rust-analyzer。手动复现一下即可定位：
+
+```bash
+RA_ZH_SERVER=<官方 rust-analyzer 路径> <扩展目录>/bin/ra-zh-proxy --version
+# 正常应输出：rust-analyzer 0.3.3146-standalone（退出码 0）
+```
+
+- 输出正确 → 是设置没生效，重载窗口（`Developer: Reload Window`）。
+- 报 `RA_ZH_SERVER is not set` → 你的 `rust-analyzer.server.extraEnv` 没被写入，重新执行一次「启用」命令。
+
+**中文没生效**：确认 `rust-analyzer.server.path` 指向代理，并且状态栏 **Rust 中文** 显示为已启用；改完设置必须重启 rust-analyzer。
+
 ## 开发
 
 ```bash

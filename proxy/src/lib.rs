@@ -7,9 +7,11 @@
 //! nothing is re-serialized.
 
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 
 use regex::{Captures, Regex};
@@ -731,4 +733,233 @@ pub fn forward_server_to_client<R: Read, W: Write>(
         writer.flush()?;
     }
     writer.flush()
+}
+
+// ---------------------------------------------------------------------------
+// §12: command-line passthrough
+//
+// The official `rust-lang.rust-analyzer` extension runs `<server.path> --version`
+// (through `execFile`, merged with `server.extraEnv`) and refuses to start the
+// server unless that exits 0. Any non-empty argument vector therefore turns the
+// proxy into a plain exec relay: the arguments go to the real rust-analyzer
+// untouched, all three standard streams pass through, and the child's exit code
+// is the proxy's exit code. No framing, no catalog, no rewriting.
+// ---------------------------------------------------------------------------
+
+/// Sidecar file next to the proxy executable: first line is the real server path.
+pub const SIDECAR_FILE: &str = "ra-zh-server.txt";
+
+const EXTENSION_DIR_PREFIX: &str = "rust-lang.rust-analyzer-";
+
+/// Where a forwarded server path came from, for the stderr report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerSource {
+    Env,
+    Sidecar,
+    ExtensionScan,
+}
+
+impl ServerSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ServerSource::Env => "RA_ZH_SERVER",
+            ServerSource::Sidecar => SIDECAR_FILE,
+            ServerSource::ExtensionScan => "installed rust-lang.rust-analyzer extension",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Resolution {
+    pub path: Option<PathBuf>,
+    pub source: ServerSource,
+    /// Non-fatal problems (unusable sidecar content, empty file, ...).
+    pub warnings: Vec<String>,
+}
+
+pub fn sidecar_path(exe_dir: &Path) -> PathBuf {
+    exe_dir.join(SIDECAR_FILE)
+}
+
+/// First non-empty line of the sidecar file. Unreadable file or empty content
+/// yields `None` — a sidecar that cannot be used is skipped, never fatal.
+pub fn read_sidecar(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+/// A candidate must exist, be a regular file, and be executable (unix bit).
+/// Anything else is skipped instead of being handed to `Command::spawn`.
+pub fn is_usable_server(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Numeric version of `rust-lang.rust-analyzer-0.3.3146-linux-x64` -> `[0,3,3146]`.
+/// A name without a leading numeric version part yields `None` (skipped), which
+/// is also what keeps `rust-lang.rust-analyzer-zh.rust-analyzer-zh-0.1.0` out.
+pub fn version_of_extension_dir(name: &str) -> Option<Vec<u64>> {
+    let rest = name.strip_prefix(EXTENSION_DIR_PREFIX)?;
+    let version: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let parts: Vec<u64> = version
+        .split('.')
+        .map(|p| p.parse::<u64>().ok())
+        .collect::<Option<Vec<u64>>>()?;
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts)
+    }
+}
+
+fn version_greater(a: &[u64], b: &[u64]) -> bool {
+    let len = a.len().max(b.len());
+    for i in 0..len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// Highest-version rust-analyzer under one `.../extensions` directory.
+/// Missing directory, unreadable directory, undecodable entry names and
+/// non-executable candidates are all skipped — this never panics.
+pub fn scan_extension_root(root: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut best: Option<(Vec<u64>, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(version) = version_of_extension_dir(name) else {
+            continue;
+        };
+        let candidate = entry.path().join("server").join("rust-analyzer");
+        if !is_usable_server(&candidate) {
+            continue;
+        }
+        if best
+            .as_ref()
+            .map_or(true, |(best_version, _)| version_greater(&version, best_version))
+        {
+            best = Some((version, candidate));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+pub fn scan_extension_roots(roots: &[PathBuf]) -> Option<PathBuf> {
+    roots.iter().find_map(|root| scan_extension_root(root))
+}
+
+/// `$HOME/.vscode/extensions` and `$HOME/.vscode-server/extensions`.
+pub fn default_extension_roots(home: Option<&Path>) -> Vec<PathBuf> {
+    match home {
+        Some(home) => vec![
+            home.join(".vscode").join("extensions"),
+            home.join(".vscode-server").join("extensions"),
+        ],
+        None => Vec::new(),
+    }
+}
+
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+/// §12.3 resolution order: `RA_ZH_SERVER` -> `<exe_dir>/ra-zh-server.txt` ->
+/// highest-version installed official extension.
+pub fn resolve_forward_server(
+    env_value: Option<&str>,
+    exe_dir: Option<&Path>,
+    extension_roots: &[PathBuf],
+) -> Resolution {
+    let mut warnings = Vec::new();
+
+    if let Some(raw) = env_value.filter(|v| !v.trim().is_empty()) {
+        let path = PathBuf::from(raw.trim());
+        return Resolution {
+            path: Some(path),
+            source: ServerSource::Env,
+            warnings,
+        };
+    }
+
+    if let Some(dir) = exe_dir {
+        let sidecar = sidecar_path(dir);
+        if let Some(line) = read_sidecar(&sidecar) {
+            let path = PathBuf::from(&line);
+            if is_usable_server(&path) {
+                return Resolution {
+                    path: Some(path),
+                    source: ServerSource::Sidecar,
+                    warnings,
+                };
+            }
+            warnings.push(format!(
+                "`{}` names `{line}`, which is not an executable file; falling back to the extension scan",
+                sidecar.display()
+            ));
+        }
+    }
+
+    Resolution {
+        path: scan_extension_roots(extension_roots),
+        source: ServerSource::ExtensionScan,
+        warnings,
+    }
+}
+
+/// Forward mode entry point: resolve, exec, relay. Returns the exit code.
+pub fn forward_mode(args: &[OsString]) -> i32 {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let env_value = std::env::var("RA_ZH_SERVER").ok();
+    let roots = default_extension_roots(home_dir().as_deref());
+
+    let resolution = resolve_forward_server(env_value.as_deref(), exe_dir.as_deref(), &roots);
+    for warning in &resolution.warnings {
+        eprintln!("ra-zh-proxy: {warning}");
+    }
+
+    let Some(server) = resolution.path else {
+        eprintln!(
+            "ra-zh-proxy: no real rust-analyzer found for argument passthrough \
+             (tried RA_ZH_SERVER, `{SIDECAR_FILE}` next to the proxy, and the installed \
+             rust-lang.rust-analyzer extension); refusing to run `{}`",
+            args.join(OsStr::new(" ")).to_string_lossy()
+        );
+        return 1;
+    };
+
+    match Command::new(&server).args(args).status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("ra-zh-proxy: cannot start `{}`: {e}", server.display());
+            1
+        }
+    }
 }

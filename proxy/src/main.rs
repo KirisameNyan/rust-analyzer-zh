@@ -13,6 +13,13 @@ fn main() {
 }
 
 fn run() -> i32 {
+    // §12.2: any argument (the official extension probes `<path> --version`)
+    // means pure passthrough to the real rust-analyzer.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if !args.is_empty() {
+        return ra_zh_proxy::forward_mode(&args);
+    }
+
     let server = match std::env::var("RA_ZH_SERVER") {
         Ok(v) if !v.trim().is_empty() => v,
         _ => {
