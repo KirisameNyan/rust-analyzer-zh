@@ -81,3 +81,22 @@ ARCHITECTURE.md  # 仅总控修改
 5. §3.1 的"整串锚定"由代理**运行时强制**（`caps.get(0)` 必须覆盖整串），即使词条漏写锚点也不会部分替换。
 6. 扩展必须有 `onLanguage:rust` 激活事件，否则状态栏与命令在打开 Rust 项目时不存在。
 7. **覆盖率以 RA 自身语料为准**：`crates/ide-diagnostics/**` 的 404 条诊断注释（去重 234 条）是基准语料，词条覆盖率不得低于 70%，且高频项优先。
+
+## 8. 缝合第三方成果（MIT / Apache-2.0 来源）
+
+**来源与授权（已核实）**：`rust-analyzer-lingo` 0.3.1（MIT，Copyright (c) 2026 rust-analyzer-lingo contributors）自带 518 条错误码中文标题与解释；`rust-lang-cn/std-cn`（Apache-2.0）为悬停文档中文，**本 MVP 不使用**（RA 只读本地 rust-src，无法消费网页译文）。
+
+### 8.1 错误码中文说明表 `catalog/error-codes-zh.json`
+```json
+{ "version": 1, "codes": { "E0004": { "title": "模式匹配不完整", "explanation": "match 表达式没有覆盖所有可能的情况。" } } }
+```
+- `title` 必填，`explanation` 可选；键为大写 `E` + 4 位数字。
+- 由 `catalog/stitch.mjs` 从 lingo 的 `out/dist/catalog.json` 归一化生成，**不手改生成物**；`catalog/ATTRIBUTION.md` 记录来源、版本、许可证原文与本项目修改说明。
+- `node catalog/validate-errors.mjs` 校验：JSON 可解析、键格式、`title` 非空含中文、无重复键、条数 ≥500。
+
+### 8.2 代理的说明注入（`RA_ZH_ERRCODE_NOTES`）
+- `RA_ZH_ERRCODES`（可选）说明表路径；默认依次找 `<exe_dir>/catalog/error-codes-zh.json`、`<exe_dir>/../catalog/error-codes-zh.json`。
+- `RA_ZH_ERRCODE_NOTES=0` 关闭注入；其它值或未设置=开启（表不存在时静默不注入，stderr 警告一次）。
+- 注入方式：若 `publishDiagnostics` 的某条诊断带 `code`（字符串或 `{value}`，形如 `E0308`），且说明表有该码，则**向其 `relatedInformation` 数组追加**一项：
+  `{ "location": { "uri": <同该诊断所在文件的 uri>, "range": <同该诊断 range> }, "message": "<title>：<explanation>（<code>）" }`
+- 规则：**不改 `message`**；数组已存在则追加不覆盖；已有同 `message` 文本则跳过（幂等）；无 `code`/无条目则报文**字节不变**。
