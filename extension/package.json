@@ -2,7 +2,7 @@
   "name": "rust-analyzer-zh",
   "displayName": "Rust 中文诊断",
   "description": "把官方 rust-analyzer 的诊断、assist 与通知改写为中文——通过 LSP 代理二进制实现，可一键启用与还原。",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "rust-analyzer-zh",
   "license": "MIT",
   "private": true,

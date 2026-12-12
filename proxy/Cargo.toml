@@ -2,7 +2,7 @@
 
 [package]
 name = "ra-zh-proxy"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "LSP proxy that localizes rust-analyzer diagnostics and code action titles to Chinese"
 
