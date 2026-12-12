@@ -138,3 +138,13 @@ private field
 3. 空行跳过。
 4. 整个 `message` 无任何行命中时，报文仍按"未改写即原样转发"。
 5. 幂等：已含中文的行不会再次被改动（规则不含中文，天然成立，但要有测试钉住）。
+
+## 12. 命令行参数透传（与官方扩展的启动校验兼容）
+
+**事实**：官方扩展 `rust-lang.rust-analyzer` 在启动前会执行 `<server.path> --version` 并**要求退出码为 0**（`main.js` 的 `d$()`：合入 `server.extraEnv` 后 `execFile(path, ["--version"])`），启动后用该输出显示服务器版本。代理此前忽略一切参数，把这个调用当成正常 LSP 启动去等 stdin，导致校验挂死/失败，官方报「Failed to execute … --version」并拒绝启动。
+
+**规则**：
+1. 参数为空（正常 LSP 启动）：行为不变——必须有 `RA_ZH_SERVER`，否则打印中文错误并以非 0 退出。
+2. 参数非空（如 `--version`、`--help`）：**纯转发模式**——把参数原样交给真实 rust-analyzer，stdin/stdout/stderr 直通，退出码与子进程一致（子进程被信号杀死时退出码 1）；不启动任何代理逻辑、不加载词典。
+3. 转发模式下的服务器解析顺序：`RA_ZH_SERVER` → 同目录旁挂文件 `ra-zh-server.txt`（首行=真实服务器路径）→ 在 `~/.vscode/extensions/rust-lang.rust-analyzer-*/server/rust-analyzer` 与 `~/.vscode-server/extensions/...` 中按版本目录名取最高者。都找不到则不输出到 stdout，在 stderr 说明原因并退出 1。
+4. 任何情况下都不许把非 0 退出码当作"正常"掩盖掉。
