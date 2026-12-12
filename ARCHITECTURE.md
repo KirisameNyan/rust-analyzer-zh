@@ -100,3 +100,15 @@ ARCHITECTURE.md  # 仅总控修改
 - 注入方式：若 `publishDiagnostics` 的某条诊断带 `code`（字符串或 `{value}`，形如 `E0308`），且说明表有该码，则**向其 `relatedInformation` 数组追加**一项：
   `{ "location": { "uri": <同该诊断所在文件的 uri>, "range": <同该诊断 range> }, "message": "<title>：<explanation>（<code>）" }`
 - 规则：**不改 `message`**；数组已存在则追加不覆盖；已有同 `message` 文本则跳过（幂等）；无 `code`/无条目则报文**字节不变**。
+
+## 9. 多行诊断消息（真实 rust-analyzer 实测后补）
+
+**事实**：rust-analyzer 的 `publishDiagnostics` 里 `message` 常为多行——首行是 rustc 主句，其后一行或多行是 span 标签，例如
+`"field `hidden` of struct `Inner` is private\nprivate field"`、`"unused variable: `unused_variable`\n`#[warn(unused_variables)]` … on by default"`。
+
+**规则**：
+1. 规则匹配只作用于**首个 `\n` 之前的首行**；命中则只替换首行，其后的换行与各行**原样逐字节保留**。
+2. 首行为空（消息以 `\n` 开头）时不做替换。
+3. 未命中则整条 `message` 不变，报文按既有"未改写即原样转发"处理。
+4. 单行消息行为不变，既有全部测试不得回归。
+5. 词典需补 RA 常见的 span 标签句（`value borrowed here after move`、`mutable borrow occurs here`、`immutable borrow occurs here`、`remove this `mut``、`original diagnostic` 之外的标签等），因为它们会作为独立诊断出现。
