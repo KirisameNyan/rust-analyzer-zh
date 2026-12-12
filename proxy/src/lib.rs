@@ -1,9 +1,10 @@
 //! Framing + dictionary-driven rewriting for the rust-analyzer-zh LSP proxy.
 //!
-//! The proxy is a pure byte relay with three narrow rewrite points
-//! (`publishDiagnostics.message`, `codeAction` result titles,
-//! `window/showMessage.message`). Any frame that is not actually rewritten is
-//! forwarded with its original header and body bytes: nothing is re-serialized.
+//! The proxy is a pure byte relay with four narrow rewrite points
+//! (`publishDiagnostics` messages and their `relatedInformation[].message`,
+//! `codeAction` result titles, `window/showMessage.message`). Any frame that is
+//! not actually rewritten is forwarded with its original header and body bytes:
+//! nothing is re-serialized.
 
 use std::collections::HashSet;
 use std::fs::OpenOptions;
@@ -388,6 +389,36 @@ pub fn translate_message(rules: &[Rule], message: &str) -> Option<String> {
     Some(out)
 }
 
+/// §10: `relatedInformation[].message` is translated as a whole string — these
+/// are single span labels (`value borrowed here after move`, `original
+/// diagnostic`), so §9's first-line rule is deliberately not applied here.
+/// Anything that is not an array of objects carrying a string `message`
+/// (`null`, another type, non-object elements, missing or non-string `message`)
+/// is skipped element by element; the rest of the diagnostic is untouched.
+/// A miss leaves the element exactly as it was.
+pub fn translate_related(rules: &[Rule], diagnostic: &mut Value) -> bool {
+    let Some(items) = diagnostic
+        .get_mut("relatedInformation")
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let mut changed = false;
+    for item in items.iter_mut() {
+        let Some(message) = item.get("message").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(zh) = translate(rules, message) else {
+            continue;
+        };
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("message".to_string(), Value::String(zh));
+            changed = true;
+        }
+    }
+    changed
+}
+
 // ---------------------------------------------------------------------------
 // Unknown-message log
 // ---------------------------------------------------------------------------
@@ -563,8 +594,11 @@ impl Rewriter {
         }
     }
 
-    /// `message` rewriting (catalog) and error-code note injection (§8.2) are
-    /// independent: either may be active on its own.
+    /// `message` + `relatedInformation[].message` rewriting (catalog) and
+    /// error-code note injection (§8.2) are independent: either may be active on
+    /// its own. §10 fixes the order inside one diagnostic — translate the
+    /// related labels first, inject our own note second, so the note we append is
+    /// never fed back through the rules.
     fn apply_diagnostics(&self, v: &mut Value) -> bool {
         let uri = v
             .get("params")
@@ -580,21 +614,23 @@ impl Rewriter {
         let mut changed = false;
         for diagnostic in diagnostics.iter_mut() {
             if let Some(catalog) = self.catalog.as_ref() {
-                let Some(message) = diagnostic
+                if let Some(message) = diagnostic
                     .get("message")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
-                else {
-                    continue;
-                };
-                match translate_message(&catalog.diagnostic, &message) {
-                    Some(zh) => {
-                        if let Some(obj) = diagnostic.as_object_mut() {
-                            obj.insert("message".to_string(), Value::String(zh));
-                            changed = true;
+                {
+                    match translate_message(&catalog.diagnostic, &message) {
+                        Some(zh) => {
+                            if let Some(obj) = diagnostic.as_object_mut() {
+                                obj.insert("message".to_string(), Value::String(zh));
+                                changed = true;
+                            }
                         }
+                        None => self.log_unknown("diagnostic", &message),
                     }
-                    None => self.log_unknown("diagnostic", &message),
+                }
+                if translate_related(&catalog.diagnostic, diagnostic) {
+                    changed = true;
                 }
             }
             let (Some(notes), Some(uri)) = (self.notes.as_ref(), uri.as_deref()) else {

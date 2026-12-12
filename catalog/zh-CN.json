@@ -288,7 +288,8 @@
     { "id": "label-consider-prefixing-underscore", "pattern": "^consider prefixing with an underscore: `(?<a>[^`]+)`$", "zh": "考虑给它加上下划线前缀：`${a}`", "note": "flycheck help，unused_variables" },
     { "id": "label-consider-changing-this-to-be-mutable", "pattern": "^consider changing this to be mutable$", "zh": "考虑把它改成可变", "note": "span 标签，E0596" },
     { "id": "label-lint-note-on-by-default", "pattern": "^`(?<a>#\\[(?:warn|allow|deny|forbid)\\([A-Za-z_][A-Za-z0-9_:]*\\)\\])` on by default$", "zh": "`${a}` 默认开启", "note": "rustc note / flycheck child" },
-    { "id": "label-lint-note-part-of-group-on-by-default", "pattern": "^`(?<a>#\\[(?:warn|allow|deny|forbid)\\([A-Za-z_][A-Za-z0-9_:]*\\)\\])` \\(part of `(?<b>#\\[(?:warn|allow|deny|forbid)\\([A-Za-z_][A-Za-z0-9_:]*\\)\\])`\\) on by default$", "zh": "`${a}`（属于 `${b}`）默认开启", "note": "rustc note 的分组形态" }
+    { "id": "label-lint-note-part-of-group-on-by-default", "pattern": "^`(?<a>#\\[(?:warn|allow|deny|forbid)\\([A-Za-z_][A-Za-z0-9_:]*\\)\\])` \\(part of `(?<b>#\\[(?:warn|allow|deny|forbid)\\([A-Za-z_][A-Za-z0-9_:]*\\)\\])`\\) on by default$", "zh": "`${a}`（属于 `${b}`）默认开启", "note": "rustc note 的分组形态" },
+    { "id": "label-original-diagnostic", "pattern": "^original diagnostic$", "zh": "原始诊断", "note": "relatedInformation 回指标签，flycheck_to_proto.rs:466" }
   ],
   "codeAction": [
     { "id": "replace-with", "pattern": "^Replace `(?<a>[^`]+)` with `(?<b>[^`]+)`$", "zh": "用 `${b}` 替换 `${a}`" },
