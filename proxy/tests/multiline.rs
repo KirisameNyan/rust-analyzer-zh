@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ra_zh_proxy::errcodes::ErrorNotes;
-use ra_zh_proxy::{forward_server_to_client, read_frame, Catalog, Rewriter};
+use ra_zh_proxy::{forward_server_to_client, read_frame, translate, Catalog, Rewriter};
 
 const PROXY: &str = env!("CARGO_BIN_EXE_ra-zh-proxy");
 const FAKE_SERVER: &str = env!("CARGO_BIN_EXE_fake-server");
@@ -98,8 +98,10 @@ fn multiline_rewriter() -> Rewriter {
     Rewriter::new(Some(catalog()), None)
 }
 
+// §11 matches every line on its own, but the fixture catalog above carries no
+// rules for these span labels, so the unmatched lines are kept byte for byte.
 #[test]
-fn first_line_hit_translates_only_the_first_line() {
+fn first_line_hit_and_label_lines_miss_in_fixture() {
     let message =
         "cannot borrow `*v` as mutable because it is also borrowed as immutable\nmutable borrow occurs here\nimmutable borrow later used here";
     let output = run(&diag_frame(message, None), &multiline_rewriter());
@@ -125,13 +127,16 @@ fn unknown_first_line_leaves_the_whole_frame_untouched() {
 }
 
 #[test]
-fn empty_first_line_is_never_replaced() {
-    // The second line alone would match `unresolved-import`: only the (empty)
-    // first line may be inspected, so nothing is rewritten.
+fn empty_line_is_skipped_but_following_line_still_translates() {
+    // §11 revises §9.1/§9.2: an empty line is itself never replaced, but the
+    // lines after it are still inspected — every line is matched on its own.
     let message = "\nunresolved import `std::foo`";
-    let input = diag_frame(message, None);
-    let output = run(&input, &multiline_rewriter());
-    assert_eq!(output, input);
+    let output = run(&diag_frame(message, None), &multiline_rewriter());
+    assert_eq!(
+        rewritten_message(&output),
+        "\n无法解析导入 `std::foo`",
+        "the empty first line stays, the second line is translated"
+    );
     // A message that is nothing but a newline is left alone too.
     let input = diag_frame("\n", None);
     assert_eq!(run(&input, &multiline_rewriter()), input);
@@ -253,11 +258,24 @@ fn real_samples_are_rewritten_by_the_proxy_binary() {
                 .to_string(),
         );
     }
+    let real = Catalog::load(&real_catalog()).expect("real catalog");
     assert_eq!(got.len(), samples.len());
     for (before, after) in samples.iter().zip(got.iter()) {
         println!("before: {before:?}\nafter:  {after:?}\n");
-        assert_eq!(tail_of(after), tail_of(before), "{after:?}");
-        assert_ne!(after, before, "the first line was not rewritten: {after:?}");
+        // §11: the line structure is untouched — same separators, same lines.
+        assert_eq!(after.matches('\n').count(), before.matches('\n').count(), "{after:?}");
+        assert_eq!(after.split('\n').count(), before.split('\n').count(), "{after:?}");
+        // §11: a line the catalog can translate must change; a line it cannot
+        // must stay byte-identical. Decided by the rule table itself, not by a
+        // hard-coded list of lines.
+        for (was, now) in before.split('\n').zip(after.split('\n')) {
+            let text = was.strip_suffix('\r').unwrap_or(was);
+            match translate(&real.diagnostic, text) {
+                Some(_) => assert_ne!(now, was, "line not translated: {now:?}"),
+                None => assert_eq!(now, was, "unmatched line changed: {was:?} -> {now:?}"),
+            }
+        }
+        assert_ne!(after, before, "no line was rewritten: {after:?}");
     }
     // Every one of the four samples must carry Chinese text on its first line.
     for after in &got {

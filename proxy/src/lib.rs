@@ -358,40 +358,44 @@ pub fn translate(rules: &[Rule], text: &str) -> Option<String> {
     None
 }
 
-/// §9: a `publishDiagnostics` message is often multi-line — the rustc sentence,
-/// then one or more span labels. Rules match the text before the first `\n`
-/// only; on a hit that line is replaced and everything from the `\n` on is kept
-/// byte for byte. An empty first line is never rewritten, and a miss leaves the
-/// whole message untouched. A `\r` ending the first line is not part of the
-/// matched text but is put back, so CRLF never degrades to LF.
+/// §11 (supersedes §9.1): a `publishDiagnostics` message is often multi-line —
+/// the rustc sentence, then one or more span labels that the catalog can
+/// translate too. Every line is matched on its own under the fully anchored
+/// rules; a hit replaces its line, a miss keeps that line byte for byte.
+/// Splitting on `\n` and rejoining with `\n` preserves the separators exactly,
+/// including the empty trailing line of a message ending in `\n`. A `\r` ending
+/// a line is not part of the matched text but is put back, so CRLF never
+/// degrades to LF. Empty lines (also bare `\r`) are never matched, and a
+/// message where no line hits is left untouched so the frame relays as-is.
 pub fn translate_message(rules: &[Rule], message: &str) -> Option<String> {
-    let (head, tail) = match message.split_once('\n') {
-        Some((head, rest)) => (head, Some(rest)),
-        None => (message, None),
-    };
-    let (line, cr) = match head.strip_suffix('\r') {
-        Some(line) => (line, true),
-        None => (head, false),
-    };
-    if line.is_empty() {
-        return None;
+    let mut out = String::with_capacity(message.len());
+    let mut changed = false;
+    for (i, line) in message.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let (text, cr) = match line.strip_suffix('\r') {
+            Some(text) => (text, true),
+            None => (line, false),
+        };
+        match if text.is_empty() { None } else { translate(rules, text) } {
+            Some(zh) => {
+                changed = true;
+                out.push_str(&zh);
+                if cr {
+                    out.push('\r');
+                }
+            }
+            None => out.push_str(line),
+        }
     }
-    let zh = translate(rules, line)?;
-    let mut out = String::with_capacity(zh.len() + message.len() - line.len());
-    out.push_str(&zh);
-    if cr {
-        out.push('\r');
-    }
-    if let Some(rest) = tail {
-        out.push('\n');
-        out.push_str(rest);
-    }
-    Some(out)
+    changed.then_some(out)
 }
 
 /// §10: `relatedInformation[].message` is translated as a whole string — these
 /// are single span labels (`value borrowed here after move`, `original
-/// diagnostic`), so §9's first-line rule is deliberately not applied here.
+/// diagnostic`), so §9's line rule (revised to per-line by §11) is deliberately
+/// not applied here.
 /// Anything that is not an array of objects carrying a string `message`
 /// (`null`, another type, non-object elements, missing or non-string `message`)
 /// is skipped element by element; the rest of the diagnostic is untouched.
