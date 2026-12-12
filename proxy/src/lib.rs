@@ -357,6 +357,37 @@ pub fn translate(rules: &[Rule], text: &str) -> Option<String> {
     None
 }
 
+/// §9: a `publishDiagnostics` message is often multi-line — the rustc sentence,
+/// then one or more span labels. Rules match the text before the first `\n`
+/// only; on a hit that line is replaced and everything from the `\n` on is kept
+/// byte for byte. An empty first line is never rewritten, and a miss leaves the
+/// whole message untouched. A `\r` ending the first line is not part of the
+/// matched text but is put back, so CRLF never degrades to LF.
+pub fn translate_message(rules: &[Rule], message: &str) -> Option<String> {
+    let (head, tail) = match message.split_once('\n') {
+        Some((head, rest)) => (head, Some(rest)),
+        None => (message, None),
+    };
+    let (line, cr) = match head.strip_suffix('\r') {
+        Some(line) => (line, true),
+        None => (head, false),
+    };
+    if line.is_empty() {
+        return None;
+    }
+    let zh = translate(rules, line)?;
+    let mut out = String::with_capacity(zh.len() + message.len() - line.len());
+    out.push_str(&zh);
+    if cr {
+        out.push('\r');
+    }
+    if let Some(rest) = tail {
+        out.push('\n');
+        out.push_str(rest);
+    }
+    Some(out)
+}
+
 // ---------------------------------------------------------------------------
 // Unknown-message log
 // ---------------------------------------------------------------------------
@@ -503,6 +534,8 @@ impl Rewriter {
             "textDocument/publishDiagnostics" => self.apply_diagnostics(v),
             // `window/showMessage` has no dictionary of its own in the
             // contract; the message-shaped rules are the diagnostic ones.
+            // Whole-string matching stays here: §9's first-line rule is scoped
+            // to `publishDiagnostics`.
             "window/showMessage" => {
                 let Some(catalog) = self.catalog.as_ref() else {
                     return false;
@@ -554,7 +587,7 @@ impl Rewriter {
                 else {
                     continue;
                 };
-                match translate(&catalog.diagnostic, &message) {
+                match translate_message(&catalog.diagnostic, &message) {
                     Some(zh) => {
                         if let Some(obj) = diagnostic.as_object_mut() {
                             obj.insert("message".to_string(), Value::String(zh));

@@ -112,3 +112,13 @@ ARCHITECTURE.md  # 仅总控修改
 3. 未命中则整条 `message` 不变，报文按既有"未改写即原样转发"处理。
 4. 单行消息行为不变，既有全部测试不得回归。
 5. 词典需补 RA 常见的 span 标签句（`value borrowed here after move`、`mutable borrow occurs here`、`immutable borrow occurs here`、`remove this `mut``、`original diagnostic` 之外的标签等），因为它们会作为独立诊断出现。
+
+## 10. `relatedInformation[].message` 也要翻
+
+**事实**：`crates/rust-analyzer/src/diagnostics/flycheck_to_proto.rs:466` 会往 `relatedInformation` 写英文标签（如 `"original diagnostic"`），cargo check 的标签也会落到 `message` 的额外行——两层英文都要处理。
+
+**规则**：
+1. `publishDiagnostics` 中每条诊断的 `relatedInformation[].message` 也按 `diagnostic` 规则表翻译（整串锚定，不套用 §9 的首行逻辑——这些通常是单行）。
+2. 处理顺序：先翻 `relatedInformation`，再按 §8.2 追加中文说明（自己追加的说明不能被再翻一次）。
+3. 未命中任何规则时该字段不变；整帧无任何变化时仍走"未改写即原样转发"。
+4. 幂等：重复经过代理不得产生重复内容。
