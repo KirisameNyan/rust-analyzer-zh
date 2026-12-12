@@ -5,19 +5,24 @@ import * as vscode from 'vscode';
 const OFFICIAL_EXT_ID = 'rust-lang.rust-analyzer';
 const PROXY_REL = 'bin/ra-zh-proxy';
 const CATALOG_REL = 'catalog/zh-CN.json';
+const ERRCODES_REL = 'catalog/error-codes-zh.json';
 const BACKUP_KEY = 'rustAnalyzerZh.backup';
+const ERROR_NOTES_KEY = 'rustAnalyzerZh.errorNotes';
 
 const K_SERVER_PATH = 'rust-analyzer.server.path';
 const K_EXTRA_ENV = 'rust-analyzer.server.extraEnv';
 const ENV_SERVER = 'RA_ZH_SERVER';
 const ENV_CATALOG = 'RA_ZH_CATALOG';
 const ENV_UNKNOWN = 'RA_ZH_UNKNOWN_LOG';
+const ENV_ERRCODES = 'RA_ZH_ERRCODES';
+const ENV_ERRCODE_NOTES = 'RA_ZH_ERRCODE_NOTES';
 
 const CMD = {
   enable: 'rustAnalyzerZh.enable',
   restore: 'rustAnalyzerZh.restore',
   showUnknown: 'rustAnalyzerZh.showUnknown',
   openCatalog: 'rustAnalyzerZh.openCatalog',
+  toggleErrorNotes: 'rustAnalyzerZh.toggleErrorNotes',
   menu: 'rustAnalyzerZh.showMenu',
 } as const;
 
@@ -55,6 +60,21 @@ function bundledCatalogPath(context: vscode.ExtensionContext): string {
 function catalogPath(context: vscode.ExtensionContext): string {
   const custom = vscode.workspace.getConfiguration('rustAnalyzerZh').get<string>('catalogPath', '').trim();
   return custom.length > 0 ? custom : bundledCatalogPath(context);
+}
+
+function bundledErrCodesPath(context: vscode.ExtensionContext): string {
+  return context.asAbsolutePath(ERRCODES_REL);
+}
+
+/** 错误码中文说明开关（默认开启），存 globalState；关闭时注入 RA_ZH_ERRCODE_NOTES=0。 */
+function errorNotesEnabled(context: vscode.ExtensionContext): boolean {
+  return context.globalState.get<boolean>(ERROR_NOTES_KEY, true);
+}
+
+/** 按开关状态设置/移除 RA_ZH_ERRCODE_NOTES（默认开启表示「不设置该变量」）。 */
+function applyErrorNotes(env: Env, notesOn: boolean): void {
+  if (notesOn) delete env[ENV_ERRCODE_NOTES];
+  else env[ENV_ERRCODE_NOTES] = '0';
 }
 
 function unknownLogPath(context: vscode.ExtensionContext): string {
@@ -173,6 +193,10 @@ async function enable(context: vscode.ExtensionContext): Promise<void> {
   if (!isFile(catalog)) {
     console.warn(`[rust-analyzer-zh] 词典文件不存在，代理将原样透传：${catalog}`);
   }
+  const errCodes = bundledErrCodesPath(context);
+  if (!isFile(errCodes)) {
+    console.warn(`[rust-analyzer-zh] 错误码中文说明表不存在，代理将跳过说明注入：${errCodes}`);
+  }
 
   // 已经启用过：保留最初的备份，只把代理路径刷新到当前安装位置（扩展升级后目录会变）。
   let backup = readBackup(context);
@@ -195,8 +219,10 @@ async function enable(context: vscode.ExtensionContext): Promise<void> {
     ...effectiveExtraEnv(),
     [ENV_SERVER]: realServer,
     [ENV_CATALOG]: catalog,
+    [ENV_ERRCODES]: errCodes,
     [ENV_UNKNOWN]: unknownLog,
   };
+  applyErrorNotes(extraEnv, errorNotesEnabled(context));
 
   // 先写 extraEnv 再写 path：避免出现 path 已指向代理但环境变量还没就绪的瞬间。
   await ra.update(K_EXTRA_ENV, extraEnv, vscode.ConfigurationTarget.Workspace);
@@ -237,11 +263,40 @@ async function restore(context: vscode.ExtensionContext): Promise<void> {
   await ra.update(K_EXTRA_ENV, backup.extraEnv.existed ? backup.extraEnv.value : undefined, vscode.ConfigurationTarget.Workspace);
   await ra.update(K_SERVER_PATH, backup.serverPath.existed ? backup.serverPath.value : undefined, vscode.ConfigurationTarget.Workspace);
   await context.globalState.update(BACKUP_KEY, undefined);
+  // 注入的 RA_ZH_ERRCODES / RA_ZH_ERRCODE_NOTES 随 extraEnv 一起被还原；开关状态一并复位为默认（开启）。
+  await context.globalState.update(ERROR_NOTES_KEY, undefined);
   refreshStatusBar(context);
 
   await vscode.window.showInformationMessage(
-    '已还原 rust-analyzer.server.path 与 rust-analyzer.server.extraEnv（workspace 作用域，原本不存在的键已删除）。',
+    '已还原 rust-analyzer.server.path 与 rust-analyzer.server.extraEnv（workspace 作用域，原本不存在的键已删除），' +
+      '并已清除注入的 RA_ZH_ERRCODES / RA_ZH_ERRCODE_NOTES 与错误码说明开关状态。',
   );
+}
+
+async function toggleErrorNotes(context: vscode.ExtensionContext): Promise<void> {
+  const next = !errorNotesEnabled(context);
+  await context.globalState.update(ERROR_NOTES_KEY, next);
+
+  const enabled = proxyIsInstalled(proxyPath(context));
+  if (enabled) {
+    const extraEnv: Env = { ...effectiveExtraEnv() };
+    applyErrorNotes(extraEnv, next);
+    await vscode.workspace.getConfiguration('rust-analyzer').update(K_EXTRA_ENV, extraEnv, vscode.ConfigurationTarget.Workspace);
+  }
+  refreshStatusBar(context);
+
+  const restart = await vscode.window.showInformationMessage(
+    `错误码中文说明已${next ? '开启' : '关闭'}（RA_ZH_ERRCODE_NOTES ${next ? '不再设置，即默认开启' : '= 0'}）。` +
+      (enabled ? '需要重启 rust-analyzer 才会生效。' : '请先「启用中文诊断」，注入项才会写进 workspace 设置。'),
+    '重启 rust-analyzer',
+  );
+  if (restart === '重启 rust-analyzer') {
+    try {
+      await vscode.commands.executeCommand('rust-analyzer.restartServer');
+    } catch {
+      await vscode.window.showWarningMessage('未能调用 rust-analyzer.restartServer，请手动重启窗口或执行该命令。');
+    }
+  }
 }
 
 async function showUnknown(context: vscode.ExtensionContext): Promise<void> {
@@ -280,7 +335,8 @@ function refreshStatusBar(context: vscode.ExtensionContext): void {
   statusItem.text = statusBarText(enabled);
   statusItem.tooltip = new vscode.MarkdownString(
     enabled
-      ? `**Rust 中文诊断：已启用**\n\n代理：\`${proxy}\`\n\n真实 server：\`${backup?.realServer ?? '未知'}\`\n\n点击打开菜单`
+      ? `**Rust 中文诊断：已启用**\n\n代理：\`${proxy}\`\n\n真实 server：\`${backup?.realServer ?? '未知'}\`\n\n` +
+          `错误码说明：${errorNotesEnabled(context) ? '已开启' : '已关闭'}\n\n点击打开菜单`
       : '**Rust 中文诊断：未启用**\n\n点击打开菜单',
   );
   statusItem.command = CMD.menu;
@@ -289,9 +345,14 @@ function refreshStatusBar(context: vscode.ExtensionContext): void {
 
 async function showMenu(context: vscode.ExtensionContext): Promise<void> {
   const enabled = proxyIsInstalled(proxyPath(context));
+  const notesOn = errorNotesEnabled(context);
   const picked = await vscode.window.showQuickPick(
     [
       { label: enabled ? '$(circle-slash) 还原为官方设置' : '$(check) 启用中文诊断', action: enabled ? CMD.restore : CMD.enable },
+      {
+        label: `$(note) 错误码中文说明：${notesOn ? '已开启（点击关闭）' : '已关闭（点击开启）'}`,
+        action: CMD.toggleErrorNotes,
+      },
       { label: '$(output) 查看未命中的消息日志', action: CMD.showUnknown },
       { label: '$(book) 打开中文词典', action: CMD.openCatalog },
     ],
@@ -309,6 +370,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(CMD.restore, () => restore(context)),
     vscode.commands.registerCommand(CMD.showUnknown, () => showUnknown(context)),
     vscode.commands.registerCommand(CMD.openCatalog, () => openCatalog(context)),
+    vscode.commands.registerCommand(CMD.toggleErrorNotes, () => toggleErrorNotes(context)),
     vscode.commands.registerCommand(CMD.menu, () => showMenu(context)),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('rust-analyzer.server') || event.affectsConfiguration('rustAnalyzerZh')) {

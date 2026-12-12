@@ -35,7 +35,17 @@
 | 设置 | 写入的值 |
 | --- | --- |
 | `rust-analyzer.server.path` | 本扩展内的 `bin/ra-zh-proxy` 绝对路径 |
-| `rust-analyzer.server.extraEnv` | 在原有内容基础上叠加 `RA_ZH_SERVER`、`RA_ZH_CATALOG`、`RA_ZH_UNKNOWN_LOG` |
+| `rust-analyzer.server.extraEnv` | 在原有内容基础上叠加 `RA_ZH_SERVER`、`RA_ZH_CATALOG`、`RA_ZH_ERRCODES`、`RA_ZH_UNKNOWN_LOG`；错误码说明关闭时再叠加 `RA_ZH_ERRCODE_NOTES=0` |
+
+### 错误码中文说明
+
+代理还会给**带错误码**的诊断（如 `E0308`）追加一条中文说明（写进该诊断的
+`relatedInformation`，`message` 本身不动）。说明表是本扩展内的
+`catalog/error-codes-zh.json`，通过 `RA_ZH_ERRCODES` 传给代理。
+
+命令面板执行 **「Rust 中文：开关错误码说明」**（或状态栏菜单里的第二项）可关闭/重新开启：
+关闭时注入 `RA_ZH_ERRCODE_NOTES=0`，重新开启时把这个变量去掉。开关状态存在扩展的
+`globalState` 里，**执行后需要重启 rust-analyzer 才生效**。
 
 真实 rust-analyzer 的定位顺序：设置 `rustAnalyzerZh.serverPath` → 已生效的
 `rust-analyzer.server.path`（若它不是本扩展的代理）→ 已安装的 `rust-lang.rust-analyzer`
@@ -81,5 +91,6 @@ npm run package      # 编译 + 复制上游产物 + vsce package --target linux
 
 `npm run package` 会尝试把并行开发的另外两份产物拷进 VSIX：
 `../proxy/target/release/ra-zh-proxy` → `bin/ra-zh-proxy`（并 `chmod +x`）、
-`../catalog/zh-CN.json` → `catalog/zh-CN.json`。**这两份暂时不存在时打包依然成功**，
+`../catalog/zh-CN.json` → `catalog/zh-CN.json`、
+`../catalog/error-codes-zh.json` → `catalog/error-codes-zh.json`。**这些上游产物暂时不存在时打包依然成功**，
 只打印警告并跳过，方便并行开发与先行验证 VSIX 结构。

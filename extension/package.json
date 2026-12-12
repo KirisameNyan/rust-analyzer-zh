@@ -37,6 +37,11 @@
         "command": "rustAnalyzerZh.openCatalog",
         "title": "打开中文词典（zh-CN.json）",
         "category": "Rust 中文"
+      },
+      {
+        "command": "rustAnalyzerZh.toggleErrorNotes",
+        "title": "开关错误码说明",
+        "category": "Rust 中文"
       }
     ],
     "configuration": {

@@ -14,6 +14,10 @@ use std::sync::Mutex;
 use regex::{Captures, Regex};
 use serde_json::Value;
 
+pub mod errcodes;
+
+pub use errcodes::ErrorNotes;
+
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 
 // ---------------------------------------------------------------------------
@@ -426,6 +430,7 @@ fn id_key(v: &Value) -> Option<String> {
 
 pub struct Rewriter {
     catalog: Option<Catalog>,
+    notes: Option<errcodes::ErrorNotes>,
     unknown_log: Option<Mutex<UnknownLog>>,
     pending_code_actions: Mutex<HashSet<String>>,
 }
@@ -434,9 +439,16 @@ impl Rewriter {
     pub fn new(catalog: Option<Catalog>, unknown_log: Option<UnknownLog>) -> Rewriter {
         Rewriter {
             catalog,
+            notes: None,
             unknown_log: unknown_log.map(Mutex::new),
             pending_code_actions: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// Error-code notes (`RA_ZH_ERRCODES`); independent of the message catalog.
+    pub fn with_notes(mut self, notes: Option<errcodes::ErrorNotes>) -> Rewriter {
+        self.notes = notes;
+        self
     }
 
     /// `RA_ZH_DISABLE=1`: no catalog, no log, no rewriting.
@@ -462,19 +474,24 @@ impl Rewriter {
 
     /// Server -> client: `Some(new_body)` only when something was rewritten.
     pub fn rewrite(&self, body: &[u8]) -> Option<Vec<u8>> {
-        let catalog = self.catalog.as_ref()?;
+        if self.catalog.is_none() && self.notes.is_none() {
+            return None;
+        }
         let mut value: Value = serde_json::from_slice(body).ok()?;
-        if !self.apply(&mut value, catalog) {
+        if !self.apply(&mut value) {
             return None;
         }
         serde_json::to_vec(&value).ok()
     }
 
-    fn apply(&self, v: &mut Value, catalog: &Catalog) -> bool {
+    fn apply(&self, v: &mut Value) -> bool {
         if v.get("method").is_none()
             && v.get("id").is_some()
             && (v.get("result").is_some() || v.get("error").is_some())
         {
+            let Some(catalog) = self.catalog.as_ref() else {
+                return false;
+            };
             return self.apply_response(v, catalog);
         }
 
@@ -483,37 +500,13 @@ impl Rewriter {
             None => return false,
         };
         match method.as_str() {
-            "textDocument/publishDiagnostics" => {
-                let Some(Value::Array(diagnostics)) = v
-                    .get_mut("params")
-                    .and_then(|params| params.get_mut("diagnostics"))
-                else {
-                    return false;
-                };
-                let mut changed = false;
-                for diagnostic in diagnostics.iter_mut() {
-                    let Some(message) = diagnostic
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                    else {
-                        continue;
-                    };
-                    match translate(&catalog.diagnostic, &message) {
-                        Some(zh) => {
-                            if let Some(obj) = diagnostic.as_object_mut() {
-                                obj.insert("message".to_string(), Value::String(zh));
-                                changed = true;
-                            }
-                        }
-                        None => self.log_unknown("diagnostic", &message),
-                    }
-                }
-                changed
-            }
+            "textDocument/publishDiagnostics" => self.apply_diagnostics(v),
             // `window/showMessage` has no dictionary of its own in the
             // contract; the message-shaped rules are the diagnostic ones.
             "window/showMessage" => {
+                let Some(catalog) = self.catalog.as_ref() else {
+                    return false;
+                };
                 let Some(message) = v
                     .get("params")
                     .and_then(|params| params.get("message"))
@@ -535,6 +528,56 @@ impl Rewriter {
             }
             _ => false,
         }
+    }
+
+    /// `message` rewriting (catalog) and error-code note injection (§8.2) are
+    /// independent: either may be active on its own.
+    fn apply_diagnostics(&self, v: &mut Value) -> bool {
+        let uri = v
+            .get("params")
+            .and_then(|params| params.get("uri"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let Some(Value::Array(diagnostics)) = v
+            .get_mut("params")
+            .and_then(|params| params.get_mut("diagnostics"))
+        else {
+            return false;
+        };
+        let mut changed = false;
+        for diagnostic in diagnostics.iter_mut() {
+            if let Some(catalog) = self.catalog.as_ref() {
+                let Some(message) = diagnostic
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                match translate(&catalog.diagnostic, &message) {
+                    Some(zh) => {
+                        if let Some(obj) = diagnostic.as_object_mut() {
+                            obj.insert("message".to_string(), Value::String(zh));
+                            changed = true;
+                        }
+                    }
+                    None => self.log_unknown("diagnostic", &message),
+                }
+            }
+            let (Some(notes), Some(uri)) = (self.notes.as_ref(), uri.as_deref()) else {
+                continue;
+            };
+            let Some(code) = errcodes::code_of(diagnostic) else {
+                continue;
+            };
+            let Some(text) = notes.note_for(&code) else {
+                continue;
+            };
+            if errcodes::append_note(diagnostic, uri, text) {
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn apply_response(&self, v: &mut Value, catalog: &Catalog) -> bool {

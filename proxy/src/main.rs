@@ -4,7 +4,8 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use ra_zh_proxy::{
-    forward_client_to_server, forward_server_to_client, Catalog, Rewriter, UnknownLog,
+    errcodes, forward_client_to_server, forward_server_to_client, Catalog, ErrorNotes, Rewriter,
+    UnknownLog,
 };
 
 fn main() {
@@ -97,7 +98,60 @@ fn build_rewriter() -> Rewriter {
         .filter(|p| !p.trim().is_empty())
         .map(|p| UnknownLog::open(PathBuf::from(p)));
 
-    Rewriter::new(catalog, unknown_log)
+    let notes = if errcodes::notes_enabled(std::env::var("RA_ZH_ERRCODE_NOTES").ok().as_deref()) {
+        load_error_notes()
+    } else {
+        None
+    };
+
+    Rewriter::new(catalog, unknown_log).with_notes(notes)
+}
+
+/// §8.2: the notes table is optional. An unreadable table is one warning and no
+/// injection — never a reason to stop or to relay differently.
+fn load_error_notes() -> Option<ErrorNotes> {
+    let Some(path) = resolve_errcodes_path() else {
+        eprintln!("ra-zh-proxy[notes]: no error-code notes table found; injection off");
+        return None;
+    };
+    match ErrorNotes::load(&path) {
+        Ok(notes) => {
+            if !notes.warnings.is_empty() {
+                eprintln!(
+                    "ra-zh-proxy[notes]: `{}` skipped {} unusable entr(ies): {}",
+                    path.display(),
+                    notes.warnings.len(),
+                    notes.warnings.join("; ")
+                );
+            }
+            Some(notes)
+        }
+        Err(e) => {
+            eprintln!("ra-zh-proxy[notes]: notes table unusable, injection off: {e}");
+            None
+        }
+    }
+}
+
+fn resolve_errcodes_path() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("RA_ZH_ERRCODES") {
+        if !raw.trim().is_empty() {
+            // Explicitly asked for: no fallback to the default search.
+            return Some(PathBuf::from(raw));
+        }
+    }
+    default_errcodes_paths().into_iter().find(|p| p.is_file())
+}
+
+fn default_errcodes_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            paths.push(dir.join("catalog").join("error-codes-zh.json"));
+            paths.push(dir.join("..").join("catalog").join("error-codes-zh.json"));
+        }
+    }
+    paths
 }
 
 fn resolve_catalog_path() -> Option<PathBuf> {
